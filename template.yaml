@@ -1,0 +1,136 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: A CloudFormation template file to create the infrastructure needed for automating the file conversion process
+
+Resources:
+  S3OutputBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: cs218-final-output-bucket-id
+      
+  SQSQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: cs218-final-json-to-csv-queue
+      VisibilityTimeout: 300
+
+  IAMRolesAndPermissions:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LambdasExecutorRole
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LambdaS3SQSPolicy
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub arn:aws:s3:::${S3OutputBucket}
+                  - !Sub arn:aws:s3:::${S3OutputBucket}/*
+                  - arn:aws:s3:::cs218-final-input-bucket-id
+                  - arn:aws:s3:::cs218-final-input-bucket-id/*
+                  - arn:aws:s3:::cs218-final-code-bucket-id
+                  - arn:aws:s3:::cs218-final-code-bucket-id/*
+
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                  - sqs:ChangeMessageVisibility
+                Resource: !GetAtt SQSQueue.Arn
+
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:queue-populator
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:json-to-csv-converter
+
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/LambdasExecutorRole
+
+              - Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cs218-final-resources/*
+
+              - Effect: Allow
+                Action: 
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: 
+                  - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/queue-populator*
+                  - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/json-to-csv-converter*
+  
+  QueuePopulatorLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: queue-populator
+      Handler: index.handler
+      Runtime: python3.9
+      Code:
+        S3Bucket: cs218-final-code-bucket-id
+        S3Key: queue-populator.zip
+      Role: !GetAtt IAMRolesAndPermissions.Arn
+      Timeout: 60
+      Environment:
+        Variables:
+          input_bucket: cs218-final-input-bucket-id
+          queue_url: !Ref SQSQueue
+          output_bucket: !Ref S3OutputBucket
+
+  JsonToCsvConverterLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: json-to-csv-converter
+      Handler: index.handler
+      Runtime: python3.9
+      Code:
+        S3Bucket: cs218-final-code-bucket-id
+        S3Key: json-to-csv-converter.zip
+      Role: !GetAtt IAMRolesAndPermissions.Arn
+      Timeout: 300
+      Environment:  
+        Variables:
+          output_bucket: !Ref S3OutputBucket
+          queue_url: !Ref SQSQueue
+
+  LambdaSQSTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: arn:aws:sqs:us-west-2:376129868033:cs218-final-json-to-csv-queue
+      FunctionName: !Ref JsonToCsvConverterLambda
+      Enabled: True
+
+Outputs:
+  S3OutputBucketName:
+    Description: Name of the output S3 bucket
+    Value: !Ref S3OutputBucket
+
+  SQSQueueUrl:
+    Description: ARN of the SQS queue
+    Value: !Ref SQSQueue
+  
+  QueuePopulatorLambdaArn:
+    Description: ARN of the Queue Populator Lambda 
+    Value: !GetAtt IAMRolesAndPermissions.Arn
+  
+  JsonToCsvConverterLambdaArn:
+    Description: ARN of the File Converter Lambda
+    Value: !GetAtt IAMRolesAndPermissions.Arn
